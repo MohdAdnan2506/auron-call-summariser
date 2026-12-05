@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 BRIGHTCART_TRANSCRIPT: list[dict[str, str]] = [
@@ -959,5 +960,38 @@ def compute_effective_health_score(analysis: CallAnalysis) -> tuple[int, str]:
     return score, level
 
 
-def now_label() -> str:
-    return datetime.now().strftime("%I:%M %p").lstrip("0")
+def _resolve_tz(tz_name: str | None = None, tz_offset_minutes: int | None = None) -> timezone | ZoneInfo | None:
+    if tz_name:
+        try:
+            return ZoneInfo(tz_name)
+        except ZoneInfoNotFoundError:
+            pass
+    if tz_offset_minutes is not None:
+        return timezone(-timedelta(minutes=int(tz_offset_minutes)))
+    return None
+
+
+def local_today(tz_name: str | None = None, tz_offset_minutes: int | None = None) -> date:
+    """Return today's date in the caller's timezone when provided, else system local date."""
+    tz_obj = _resolve_tz(tz_name, tz_offset_minutes)
+    if tz_obj is not None:
+        return datetime.now(timezone.utc).astimezone(tz_obj).date()
+    return date.today()
+
+
+def now_label(
+    tz_name: str | None = None,
+    tz_offset_minutes: int | None = None,
+    *,
+    utc_now: datetime | None = None,
+) -> str:
+    """Format current time (e.g. '11:38 AM') in the browser's local timezone."""
+    tz_obj = _resolve_tz(tz_name, tz_offset_minutes)
+    if tz_obj is not None:
+        base = utc_now if utc_now is not None else datetime.now(timezone.utc)
+        if base.tzinfo is None:
+            base = base.replace(tzinfo=timezone.utc)
+        local_dt = base.astimezone(tz_obj)
+    else:
+        local_dt = datetime.now() if utc_now is None else utc_now
+    return local_dt.strftime("%I:%M %p").lstrip("0")

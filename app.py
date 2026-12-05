@@ -17,6 +17,7 @@ from extractor import (
     extract_with_llm,
     filter_calls_by_date,
     get_sample_analysis,
+    local_today,
     now_label,
 )
 
@@ -508,8 +509,22 @@ def _reset_with_analysis(new_analysis: CallAnalysis) -> None:
     st.session_state.coaching_notes = []
 
 
+def _browser_tz() -> tuple[str | None, int | None]:
+    return getattr(st.context, "timezone", None), getattr(st.context, "timezone_offset", None)
+
+
+def _browser_now_label() -> str:
+    tz_name, tz_offset = _browser_tz()
+    return now_label(tz_name=tz_name, tz_offset_minutes=tz_offset)
+
+
+def _browser_today() -> date:
+    tz_name, tz_offset = _browser_tz()
+    return local_today(tz_name=tz_name, tz_offset_minutes=tz_offset)
+
+
 def _record_audit(message: str) -> None:
-    st.session_state.audit_log.append(f"[{now_label()}] {message}")
+    st.session_state.audit_log.append(f"[{_browser_now_label()}] {message}")
 
 
 def _render_html(markup: str) -> None:
@@ -548,7 +563,7 @@ def _render_sidebar() -> None:
         if all(s.status != "pending" for s in analysis.signals):
             st.session_state.verified_accounts.add(analysis.account)
 
-        today = date.today()
+        today = _browser_today()
         date_preset = st.selectbox(
             "Filter Calls by Calendar",
             ["Today", "Past 7 days", "Past 30 days", "Custom"],
@@ -718,7 +733,7 @@ def _render_screen_1_rep_view(analysis: CallAnalysis) -> None:
     with c_right:
         if not all_verified:
             if st.button("✓ Confirm All 3", use_container_width=True):
-                ts = now_label()
+                ts = _browser_now_label()
                 for sig in analysis.signals:
                     if sig.status == "pending":
                         sig.status = "confirmed"
@@ -796,7 +811,7 @@ def _render_screen_1_rep_view(analysis: CallAnalysis) -> None:
                     if st.button("Save", key=f"save_{sig.key}", type="primary", use_container_width=True):
                         sig.edited_value = new_val
                         sig.status = "edited"
-                        sig.verified_at = now_label()
+                        sig.verified_at = _browser_now_label()
                         st.session_state.editing_key = None
                         _record_audit(f"{analysis.rep_name} edited '{sig.title}' ({sig.active_value})")
                         st.rerun()
@@ -813,7 +828,7 @@ def _render_screen_1_rep_view(analysis: CallAnalysis) -> None:
                         st.button("✓ Edited", key=f"confirm_{sig.key}", disabled=True, use_container_width=True)
                     elif st.button("Confirm (✓)", key=f"confirm_{sig.key}", type="primary", use_container_width=True):
                         sig.status = "confirmed"
-                        sig.verified_at = now_label()
+                        sig.verified_at = _browser_now_label()
                         _record_audit(f"{analysis.rep_name} verified '{sig.title}' ({sig.active_value})")
                         st.rerun()
                 with b2:
@@ -1116,7 +1131,7 @@ def _render_screen_2_manager_view(analysis: CallAnalysis) -> None:
             with btn_col:
                 if st.button(f"💬 Send Coaching Note to {analysis.rep_name}", use_container_width=True):
                     if note.strip():
-                        st.session_state.coaching_notes.append(f"[{now_label()}] {note.strip()}")
+                        st.session_state.coaching_notes.append(f"[{_browser_now_label()}] {note.strip()}")
                         _record_audit(f"Manager sent coaching note to {analysis.rep_name}: {note.strip()}")
                         st.rerun()
 

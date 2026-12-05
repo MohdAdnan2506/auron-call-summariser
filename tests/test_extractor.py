@@ -1,6 +1,6 @@
 """Unit and smoke tests for Auron's Call Summariser prototype."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import app
 from extractor import (
@@ -16,6 +16,7 @@ from extractor import (
     extract_deterministic,
     filter_calls_by_date,
     get_sample_analysis,
+    now_label,
     run_mini_eval,
     verify_quote_in_transcript,
 )
@@ -131,3 +132,9 @@ def test_llm_json_hardening_and_prompt_delimiter() -> None:
     assert parsed.health_score == 65
     assert parsed.risks == []
     assert len(parsed.signals) == 3
+
+
+def test_now_label_uses_browser_timezone_over_utc() -> None:
+    utc_sample = datetime(2026, 12, 5, 6, 9, tzinfo=timezone.utc)
+    assert now_label(tz_name="Asia/Kolkata", utc_now=utc_sample) == "11:39 AM"
+    assert now_label(tz_offset_minutes=-330, utc_now=utc_sample) == "11:39 AM"
