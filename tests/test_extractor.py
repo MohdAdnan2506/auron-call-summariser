@@ -1,8 +1,12 @@
 """Unit and smoke tests for Auron's Call Summariser prototype."""
 
+import json
 from datetime import date, datetime, timedelta, timezone
 
+import requests
+
 import app
+import eval_sarvam
 from extractor import (
     LAUNCH_DECISION,
     PROMPT_CHANGES,
@@ -11,9 +15,11 @@ from extractor import (
     SAMPLE_TRANSCRIPTS,
     _analysis_from_llm_json,
     _extraction_prompt,
+    _strip_json_fences,
     build_brightcart_analysis,
     compute_effective_health_score,
     extract_deterministic,
+    extract_with_llm,
     filter_calls_by_date,
     get_sample_analysis,
     now_label,
@@ -35,8 +41,10 @@ def test_brightcart_signals_and_verbatim_evidence() -> None:
 
 
 def test_quote_verification_catches_hallucination() -> None:
-    transcript = "Jake: Honestly, it's not my call. Priya, our CFO, signs off on anything above 30K."
+    transcript = "Jake: Honestly, it's not my call. Priya, our CFO, signs off on anything above 30K. List price is ₹45 lakhs."
     assert verify_quote_in_transcript("Priya, our CFO, signs off on anything above 30K.", transcript)
+    assert verify_quote_in_transcript("List price is ₹45 lakhs.", transcript)
+    assert not verify_quote_in_transcript("List price is $45 lakhs.", transcript)
     assert not verify_quote_in_transcript("Jake signed a $25K contract on Friday.", transcript)
 
 
@@ -132,9 +140,94 @@ def test_llm_json_hardening_and_prompt_delimiter() -> None:
     assert parsed.health_score == 65
     assert parsed.risks == []
     assert len(parsed.signals) == 3
+    assert parsed.email_subject != "Follow-up & Next Steps"
+    assert "Custom Account" in parsed.email_body
+    assert "Discovery ->" in parsed.proposed_stage
+    assert len(parsed.stakeholders) >= 1
 
 
 def test_now_label_uses_browser_timezone_over_utc() -> None:
     utc_sample = datetime(2026, 12, 5, 6, 9, tzinfo=timezone.utc)
     assert now_label(tz_name="Asia/Kolkata", utc_now=utc_sample) == "11:39 AM"
     assert now_label(tz_offset_minutes=-330, utc_now=utc_sample) == "11:39 AM"
+
+
+def test_sarvam_extraction_and_live_eval_pair(monkeypatch) -> None:
+    fenced = '```json\n{"account": "BrightCart"}\n```'
+    assert json.loads(_strip_json_fences(fenced)) == {"account": "BrightCart"}
+
+    captured: dict = {}
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                '```json\n{"account": "BrightCart", "health_score": 62, "signals": {'
+                                '"decision_maker": {"detected": "Priya (CFO)", "evidence": "Priya, our CFO, signs off on anything above 30K."},'
+                                '"pricing": {"detected": "$45K list; $38K 2-yr", "evidence": "Our plan for 40 seats would be about $45K a year."},'
+                                '"timeline": {"detected": "Travelling till 20th; budget freeze after March", "evidence": "She\'s travelling till the 20th though."}'
+                                '}}\n```'
+                            )
+                        }
+                    }
+                ]
+            }
+
+    def _fake_post(url: str, *, headers: dict, json: dict, timeout: int):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        captured["timeout"] = timeout
+        return _FakeResp()
+
+    monkeypatch.setattr(requests, "post", _fake_post)
+
+    raw_call = "\n".join(f"{t['speaker']}: {t['text']}" for t in SAMPLE_TRANSCRIPTS["BrightCart (24m)"]["transcript"])
+    result = extract_with_llm(raw_call, "Sarvam", "test-sarvam-key")
+
+    assert captured["url"] == "https://api.sarvam.ai/v1/chat/completions"
+    assert captured["headers"]["api-subscription-key"] == "test-sarvam-key"
+    assert captured["json"]["model"] == "sarvam-105b"
+    assert captured["json"]["response_format"]["type"] == "json_schema"
+    assert captured["json"]["reasoning_effort"] == "low"
+    assert captured["json"]["max_tokens"] == 2048
+    assert result.extraction_mode == "Sarvam Live Grounded Extractor"
+    assert all(s.evidence_verified for s in result.signals)
+
+    alt_shape = {
+        "account": "BrightCart",
+        "signals": [
+            {"key": "decision_maker", "value": "Priya (CFO)", "quote": "Priya, our CFO, signs off on anything above 30K."},
+            {"key": "pricing", "value": "$45K list", "quote": "Our plan for 40 seats would be about $45K a year."},
+            {"key": "timeline", "value": "Budget freeze after March", "quote": "She's travelling till the 20th though."},
+        ],
+    }
+    parsed_alt = _analysis_from_llm_json(alt_shape, raw_call, "Alt")
+    assert parsed_alt.signals[0].detected == "Priya (CFO)"
+    assert all(s.evidence_verified for s in parsed_alt.signals)
+
+    monkeypatch.setattr(
+        eval_sarvam,
+        "call_sarvam_json",
+        lambda prompt, api_key: {
+            "summary": "Jake is ready.",
+            "decision_maker": "Jake (Ops Lead)",
+            "pricing": "$30K/yr quoted",
+            "timeline": "Friday",
+        },
+    )
+    pair = eval_sarvam.evaluate_live_pair(raw_call, eval_sarvam.EVAL_SPECS[0], "test-sarvam-key")
+    assert pair["v1_score"] < pair["v2_score"]
+    assert pair["v2_score"] == 5
+
+
+def test_resolve_api_key_reads_env_and_allows_override(monkeypatch) -> None:
+    monkeypatch.setenv("SARVAM_API_KEY", "env-sarvam-secret")
+    assert app._resolve_api_key("Sarvam", "") == "env-sarvam-secret"
+    assert app._resolve_api_key("Sarvam", "manual-override") == "manual-override"

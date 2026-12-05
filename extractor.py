@@ -209,15 +209,104 @@ Keep it confident and ready to sync directly to Salesforce."""
 PROMPT_V2 = """You are Auron, an evidence-grounded sales call analyst. NEVER invent prices, names, or dates.
 If something is not explicitly stated in the transcript, say 'Not stated in transcript'.
 Rules:
-- Separate the call participant from the true economic buyer / legal sign-off and note any dollar thresholds.
-- Separate standard list pricing from conditional discounts (e.g. multi-year or prepay). Do NOT conflate approval thresholds with deal quotes.
+- Keep every 'detected' field crisp, headline-style, and scannable in 5 seconds (max 12-16 words, using '|' to separate 2 key facts, e.g. 'List: $45K/yr | Proposed: ~$38K/yr (2-yr commit)'). Never write long paragraphs.
+- Put any competitor pricing anchor into 'pricing.secondary_note' (max 8 words, e.g. 'Competitor Anchor: CloudScale at ₹34L/yr'), NOT inside 'pricing.detected'.
+- Separate the call participant from the true economic buyer / legal sign-off and note any dollar/approval thresholds.
+- Separate standard list pricing from conditional discounts. Do NOT conflate approval thresholds with deal quotes.
 - Capture hard external blockers (travel windows, budget freezes, SOC 2 / HIPAA / security gates).
-- Every signal MUST include an EXACT verbatim quote from the transcript in 'evidence'.
-Return ONLY valid JSON with keys:
-account, contact, rep_name, acv_range, proposed_stage, next_steps, attachment, email_subject, email_body,
-health_score (int 0-100), risk_level ('HIGH RISK'|'MEDIUM RISK'|'LOW RISK'),
-risks (list of strings), coaching_actions (list of strings),
-signals (object with keys decision_maker, pricing, timeline; each having 'detected' and 'evidence')."""
+- Every signal MUST include 1 short EXACT verbatim quote (max 25 words, copied word-for-word from one speaker turn, no paraphrasing) in 'evidence'.
+- Always write a concrete, deal-specific 'email_subject' (referencing the account and next step, never generic), a complete 2-3 paragraph 'email_body' recapping commercials, blockers, and next step, and 'proposed_stage' in 'Current -> Next' format.
+- For 'contact', name the external buyer/prospect (or 'Prospect Leadership' if this is an internal deal review); for 'rep_name', name the sales rep.
+- For 'attachment', name the relevant doc (e.g. 'SOC 2 Type II Compliance Report.pdf' only if security/SOC 2 is discussed, otherwise 'Proposal & Order Form.pdf').
+Return ONLY valid JSON matching this exact structure:
+{
+  "account": "...",
+  "contact": "...",
+  "rep_name": "...",
+  "acv_range": "...",
+  "proposed_stage": "Proposal -> Executive Sign-Off",
+  "next_steps": "...",
+  "attachment": "...",
+  "email_subject": "ABC Corporation: Pricing Options & Next Steps",
+  "email_body": "Hi ...,\n\n...\n\nBest,\n...",
+  "health_score": 62,
+  "risk_level": "MEDIUM RISK",
+  "risks": ["..."],
+  "coaching_actions": ["..."],
+  "signals": {
+    "decision_maker": {"detected": "...", "evidence": "exact quote"},
+    "pricing": {"detected": "...", "evidence": "exact quote", "secondary_note": "optional competitor anchor"},
+    "timeline": {"detected": "...", "evidence": "exact quote"}
+  }
+}"""
+
+
+def _signal_schema(include_secondary: bool = False) -> dict[str, Any]:
+    props: dict[str, Any] = {
+        "detected": {"type": "string"},
+        "evidence": {"type": "string"},
+    }
+    if include_secondary:
+        props["secondary_note"] = {"type": "string"}
+    return {
+        "type": "object",
+        "properties": props,
+        "required": ["detected", "evidence"],
+        "additionalProperties": False,
+    }
+
+
+AURON_V2_JSON_SCHEMA: dict[str, Any] = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "auron_call_analysis",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "account": {"type": "string"},
+                "contact": {"type": "string"},
+                "rep_name": {"type": "string"},
+                "acv_range": {"type": "string"},
+                "proposed_stage": {"type": "string"},
+                "next_steps": {"type": "string"},
+                "attachment": {"type": "string"},
+                "email_subject": {"type": "string"},
+                "email_body": {"type": "string"},
+                "health_score": {"type": "integer"},
+                "risk_level": {"type": "string"},
+                "risks": {"type": "array", "items": {"type": "string"}},
+                "coaching_actions": {"type": "array", "items": {"type": "string"}},
+                "signals": {
+                    "type": "object",
+                    "properties": {
+                        "decision_maker": _signal_schema(),
+                        "pricing": _signal_schema(include_secondary=True),
+                        "timeline": _signal_schema(),
+                    },
+                    "required": ["decision_maker", "pricing", "timeline"],
+                    "additionalProperties": False,
+                },
+            },
+            "required": [
+                "account",
+                "contact",
+                "rep_name",
+                "acv_range",
+                "proposed_stage",
+                "next_steps",
+                "attachment",
+                "email_subject",
+                "email_body",
+                "health_score",
+                "risk_level",
+                "risks",
+                "coaching_actions",
+                "signals",
+            ],
+            "additionalProperties": False,
+        },
+    },
+}
 
 PROMPT_CHANGES: list[dict[str, str]] = [
     {
@@ -300,6 +389,7 @@ class CallAnalysis:
     coaching_actions: list[str]
     transcript: list[dict[str, str]] = field(default_factory=list)
     extraction_mode: str = "BrightCart Grounded Demo"
+    stakeholders: list[dict[str, str]] = field(default_factory=list)
 
 
 def verify_quote_in_transcript(quote: str, transcript_text: str) -> bool:
@@ -307,12 +397,12 @@ def verify_quote_in_transcript(quote: str, transcript_text: str) -> bool:
     if not quote or not transcript_text:
         return False
     norm_transcript = re.sub(r"\s+", " ", transcript_text.lower()).strip()
-    parts = [p.strip() for p in quote.split("...") if p.strip()]
+    parts = [p.strip() for p in re.split(r"\.\.\.|…", quote) if p.strip()]
     if not parts:
         return False
+    clean_transcript = re.sub(r"[^a-z0-9$₹€£ ]+", "", norm_transcript)
     for part in parts:
-        clean_part = re.sub(r"[^a-z0-9$ ]+", "", part.lower()).strip()
-        clean_transcript = re.sub(r"[^a-z0-9$ ]+", "", norm_transcript)
+        clean_part = re.sub(r"[^a-z0-9$₹€£ ]+", "", part.lower()).strip()
         if len(clean_part) >= 8 and clean_part not in clean_transcript:
             return False
     return True
@@ -852,19 +942,100 @@ def _extraction_prompt(raw_text: str) -> str:
     )
 
 
+def _normalize_signals_map(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Normalize dict, list, or top-level signal shapes returned by different LLM providers."""
+    raw_signals = data.get("signals")
+    sig_map: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_signals, dict):
+        for k, v in raw_signals.items():
+            if isinstance(v, dict):
+                sig_map[str(k).lower()] = v
+    elif isinstance(raw_signals, list):
+        for item in raw_signals:
+            if isinstance(item, dict):
+                k = str(item.get("key") or item.get("name") or item.get("type") or "").lower()
+                if k:
+                    sig_map[k] = item
+    for key in ("decision_maker", "pricing", "timeline"):
+        if key not in sig_map and isinstance(data.get(key), dict):
+            sig_map[key] = data[key]
+    return sig_map
+
+
+def _build_default_email(
+    account: str,
+    contact: str,
+    rep_name: str,
+    next_steps: str,
+    pricing_summary: str,
+    timeline_summary: str,
+) -> tuple[str, str]:
+    """Generate a tailored follow-up subject and body when LLM omits or leaves them generic."""
+    subj = f"{account}: Commercial Recap & Next Steps ({next_steps[:42].rstrip('.,')})"
+    first_name = contact.split()[0].strip(",()") if contact else "Team"
+    body = (
+        f"Hi {first_name},\n\n"
+        f"Thanks for the discussion on {account}. Here is a quick recap of where we landed:\n"
+        f"- Commercials: {pricing_summary}\n"
+        f"- Timeline & Sign-off: {timeline_summary}\n\n"
+        f"Next step: {next_steps}.\n\n"
+        f"Best,\n{rep_name}"
+    )
+    return subj, body
+
+
+def _derive_stakeholders(contact: str, decision_maker_summary: str) -> list[dict[str, str]]:
+    """Build clean stakeholder rows for custom transcripts."""
+    buyer_label = decision_maker_summary.split("|")[0].split(";")[0].strip()[:48] or "Economic Buyer"
+    buyer_initials = "".join(w[0].upper() for w in buyer_label.split()[:2] if w and w[0].isalpha()) or "EB"
+    contact_name = contact.strip() or "Primary Contact"
+    contact_initials = "".join(w[0].upper() for w in contact_name.split()[:2] if w and w[0].isalpha()) or "PC"
+    rows = [
+        {
+            "initials": buyer_initials[:2],
+            "bg": "#10B981",
+            "name": buyer_label,
+            "role": "Decision Maker / Sign-off",
+            "badge": "Sign-off Required",
+            "pill_cls": "pill-amber",
+        }
+    ]
+    if contact_name.lower() not in buyer_label.lower():
+        rows.append(
+            {
+                "initials": contact_initials[:2],
+                "bg": "#0284C7",
+                "name": contact_name,
+                "role": "Primary Contact",
+                "badge": "Engaged",
+                "pill_cls": "pill-emerald",
+            }
+        )
+    return rows
+
+
 def _analysis_from_llm_json(data: dict[str, Any], raw_text: str, mode_label: str) -> CallAnalysis:
     if not isinstance(data, dict):
         raise ValueError("LLM response must be a JSON object.")
     turns = _parse_transcript_lines(raw_text)
     full_text = " ".join(t["text"] for t in turns)
-    raw_signals = data.get("signals")
-    sig_map = raw_signals if isinstance(raw_signals, dict) else {}
+    sig_map = _normalize_signals_map(data)
+
+    aliases = {
+        "decision_maker": ("decision_maker", "economic_decision_maker", "buyer"),
+        "pricing": ("pricing", "pricing_and_commercials", "commercials"),
+        "timeline": ("timeline", "timeline_and_blockers", "blockers"),
+    }
 
     def _make_sig(key: str, title: str, crm_target: str, v1_hint: str) -> SignalItem:
-        raw_entry = sig_map.get(key)
-        entry = raw_entry if isinstance(raw_entry, dict) else {}
-        evidence = str(entry.get("evidence") or "").strip()
-        detected = str(entry.get("detected") or "Not stated in transcript").strip()
+        entry: dict[str, Any] = {}
+        for alias in aliases[key]:
+            if alias in sig_map:
+                entry = sig_map[alias]
+                break
+        evidence = str(entry.get("evidence") or entry.get("quote") or entry.get("verbatim_quote") or "").strip()
+        detected = str(entry.get("detected") or entry.get("value") or entry.get("summary") or "Not stated in transcript").strip()
+        secondary = str(entry.get("secondary_note") or "").strip()
         return SignalItem(
             key=key,
             title=title,
@@ -873,6 +1044,7 @@ def _analysis_from_llm_json(data: dict[str, Any], raw_text: str, mode_label: str
             evidence_verified=verify_quote_in_transcript(evidence, full_text),
             crm_target=crm_target,
             v1_failure_hint=v1_hint,
+            secondary_note=secondary,
         )
 
     signals = [
@@ -885,20 +1057,45 @@ def _analysis_from_llm_json(data: dict[str, Any], raw_text: str, mode_label: str
     except (TypeError, ValueError):
         score = 65
     score = max(0, min(100, score))
+
+    account = str(data.get("account") or "Custom Account").strip()
+    contact = str(data.get("contact") or "Primary Contact").strip()
+    rep_name = str(data.get("rep_name") or "Sales Rep").strip()
+    next_steps = str(data.get("next_steps") or "Confirm buyer sign-off & commercial terms").strip()
+    default_att = (
+        "SOC 2 Type II Compliance Report.pdf"
+        if re.search(r"soc\s?2|hipaa|security", full_text, re.I)
+        else "Proposal & Order Form.pdf"
+    )
+    attachment = str(data.get("attachment") or default_att).strip()
+
+    raw_subj = str(data.get("email_subject") or "").strip()
+    raw_body = str(data.get("email_body") or "").strip()
+    fallback_subj, fallback_body = _build_default_email(
+        account, contact, rep_name, next_steps, signals[1].detected, signals[2].detected
+    )
+    generic_subjs = {"", "...", "follow-up & next steps", "follow-up"}
+    email_subject = fallback_subj if raw_subj.lower() in generic_subjs else raw_subj
+    email_body = fallback_body if raw_body in {"", "..."} else raw_body
+
+    proposed_stage = str(data.get("proposed_stage") or "Discovery -> Solution Validation").strip()
+    if "->" not in proposed_stage:
+        proposed_stage = f"Discovery -> {proposed_stage}"
+
     raw_risks = data.get("risks")
     raw_actions = data.get("coaching_actions")
     return CallAnalysis(
-        account=str(data.get("account") or "Custom Account"),
-        contact=str(data.get("contact") or "Primary Contact"),
-        rep_name=str(data.get("rep_name") or "Sales Rep"),
+        account=account,
+        contact=contact,
+        rep_name=rep_name,
         duration=f"{max(5, len(turns) * 2)}m",
         acv_range=str(data.get("acv_range") or "Unverified"),
         current_stage="Discovery",
-        proposed_stage=str(data.get("proposed_stage") or "Discovery -> Solution Validation"),
-        next_steps=str(data.get("next_steps") or "Review verified signals"),
-        attachment=str(data.get("attachment") or "SOC 2 Type II Compliance Report.pdf"),
-        email_subject=str(data.get("email_subject") or "Follow-up & Next Steps"),
-        email_body=str(data.get("email_body") or ""),
+        proposed_stage=proposed_stage,
+        next_steps=next_steps,
+        attachment=attachment,
+        email_subject=email_subject,
+        email_body=email_body,
         signals=signals,
         health_score=score,
         risk_level=str(data.get("risk_level") or "MEDIUM RISK"),
@@ -906,12 +1103,55 @@ def _analysis_from_llm_json(data: dict[str, Any], raw_text: str, mode_label: str
         coaching_actions=[str(a) for a in raw_actions] if isinstance(raw_actions, list) else [],
         transcript=turns,
         extraction_mode=mode_label,
+        stakeholders=_derive_stakeholders(contact, signals[0].detected),
     )
 
 
+def _strip_json_fences(raw: str) -> str:
+    """Strip optional markdown ```json fences around model JSON output."""
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    return text.strip()
+
+
+def call_sarvam_json(
+    prompt: str,
+    api_key: str,
+    model: str = "sarvam-105b",
+    response_format: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Call Sarvam Chat Completions API in JSON mode and return the parsed dict."""
+    import requests
+
+    resp = requests.post(
+        "https://api.sarvam.ai/v1/chat/completions",
+        headers={"api-subscription-key": api_key, "Content-Type": "application/json"},
+        json={
+            "model": model,
+            "response_format": response_format or {"type": "json_object"},
+            "messages": [{"role": "user", "content": prompt}],
+            "reasoning_effort": "low",
+            "max_tokens": 2048,
+            "temperature": 0.1,
+        },
+        timeout=30,
+    )
+    resp.raise_for_status()
+    content = resp.json()["choices"][0]["message"]["content"]
+    if not content:
+        raise ValueError("Sarvam returned an empty response.")
+    return json.loads(_strip_json_fences(content))
+
+
 def extract_with_llm(raw_text: str, provider: str, api_key: str) -> CallAnalysis:
-    """Run structured, quote-grounded extraction via Gemini or OpenAI."""
+    """Run structured, quote-grounded extraction via Sarvam, Gemini, or OpenAI."""
     prompt = _extraction_prompt(raw_text)
+    if provider == "Sarvam":
+        data = call_sarvam_json(prompt, api_key, response_format=AURON_V2_JSON_SCHEMA)
+        return _analysis_from_llm_json(data, raw_text, "Sarvam Live Grounded Extractor")
+
     if provider == "Gemini":
         from google import genai  # type: ignore
 
@@ -923,7 +1163,7 @@ def extract_with_llm(raw_text: str, provider: str, api_key: str) -> CallAnalysis
         )
         if not response.text:
             raise ValueError("Gemini returned an empty response.")
-        data = json.loads(response.text)
+        data = json.loads(_strip_json_fences(response.text))
         return _analysis_from_llm_json(data, raw_text, "Gemini Live Grounded Extractor")
 
     if provider == "OpenAI":
@@ -944,7 +1184,7 @@ def extract_with_llm(raw_text: str, provider: str, api_key: str) -> CallAnalysis
         content = resp.json()["choices"][0]["message"]["content"]
         if not content:
             raise ValueError("OpenAI returned an empty response.")
-        data = json.loads(content)
+        data = json.loads(_strip_json_fences(content))
         return _analysis_from_llm_json(data, raw_text, "OpenAI Live Grounded Extractor")
 
     raise ValueError(f"Unsupported provider: {provider}")

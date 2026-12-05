@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import html
+import os
 from datetime import date, timedelta
 
 import streamlit as st
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from extractor import (
     BRIGHTCART_TRANSCRIPT,
@@ -61,35 +65,60 @@ AURON_CSS = """
     border-right: 1px solid var(--auron-border);
 }
 
-/* Pill Tabs for 2-Persona Role Switcher */
+/* Segmented Pill Switcher for 2-Persona Role Navigation */
 .stTabs [data-baseweb="tab-list"] {
-    gap: 0.55rem;
-    background: transparent;
-    border-bottom: none;
-    margin-bottom: 0.9rem;
+    gap: 0.35rem !important;
+    background: rgba(255, 255, 255, 0.78) !important;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid #E5E7EB !important;
+    border-radius: 999px !important;
+    padding: 4px !important;
+    width: fit-content !important;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04) !important;
+    margin-bottom: 1rem !important;
 }
 
+.stTabs button[role="tab"],
 .stTabs [data-baseweb="tab"] {
-    background-color: #FFFFFF;
-    border: 1px solid var(--auron-border);
-    border-radius: 999px;
-    padding: 0.5rem 1.2rem;
-    color: var(--auron-ink);
-    font-weight: 600;
-    font-size: 0.9rem;
-    height: auto;
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    border-radius: 999px !important;
+    padding: 0.45rem 1.15rem !important;
+    color: #6B7280 !important;
+    font-weight: 600 !important;
+    font-size: 0.88rem !important;
+    height: auto !important;
+    outline: none !important;
+    box-shadow: none !important;
+    transition: all 0.16s ease !important;
 }
 
-.stTabs [aria-selected="true"] {
-    background-color: #14151A !important;
-    color: #FFFFFF !important;
-    border-color: #14151A !important;
+.stTabs button[role="tab"]:hover,
+.stTabs [data-baseweb="tab"]:hover {
+    color: #14151A !important;
+    background: rgba(243, 244, 246, 0.75) !important;
+}
+
+.stTabs button[role="tab"]:focus,
+.stTabs button[role="tab"]:focus-visible,
+.stTabs [data-baseweb="tab"]:focus,
+.stTabs [data-baseweb="tab"]:focus-visible {
+    outline: none !important;
+    box-shadow: none !important;
+}
+
+.stTabs button[role="tab"][aria-selected="true"],
+.stTabs [data-baseweb="tab"][aria-selected="true"] {
+    background: linear-gradient(135deg, #FFF7ED 0%, #FFFFFF 100%) !important;
+    color: #B45309 !important;
+    border: 1px solid rgba(233, 154, 70, 0.55) !important;
+    box-shadow: 0 2px 10px rgba(233, 154, 70, 0.16) !important;
 }
 
 .stTabs [data-baseweb="tab-highlight"],
 .stTabs [data-baseweb="tab-border"] {
-    display: none;
+    display: none !important;
 }
 
 /* Crisp Glassmorphic Containers */
@@ -252,7 +281,7 @@ AURON_CSS = """
     border-radius: 22px;
     padding: 1.05rem 1.05rem 0.95rem 1.05rem;
     box-shadow: 0 10px 28px rgba(15, 23, 42, 0.05);
-    min-height: 345px;
+    min-height: 365px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -330,12 +359,14 @@ AURON_CSS = """
 .auron-quote-box {
     background: #F4F5F7;
     border-radius: 10px;
-    padding: 0.65rem 0.75rem;
+    padding: 0.6rem 0.75rem;
     font-style: italic;
-    font-size: 0.83rem;
-    line-height: 1.42;
+    font-size: 0.82rem;
+    line-height: 1.4;
     color: #475569;
     border-left: 3.5px solid #10B981;
+    max-height: 108px;
+    overflow-y: auto;
 }
 
 .stripe-purple { border-left-color: #7C3AED; }
@@ -551,6 +582,21 @@ def _status_pill_html(status: str) -> str:
     return '<span class="auron-pill pill-amber">Needs verification</span>'
 
 
+def _resolve_api_key(provider: str, manual_key: str) -> str:
+    """Resolve API key from manual UI input, .env/environment, or Streamlit secrets."""
+    if manual_key.strip():
+        return manual_key.strip()
+    env_name = f"{provider.upper()}_API_KEY"
+    env_val = os.environ.get(env_name, "").strip()
+    if env_val:
+        return env_val
+    try:
+        secret_val = st.secrets.get(env_name, "")
+        return str(secret_val).strip() if secret_val else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _render_sidebar() -> None:
     with st.sidebar:
         st.markdown(
@@ -630,11 +676,14 @@ def _render_sidebar() -> None:
             )
             extractor_choice = st.selectbox(
                 "Extraction Engine",
-                ["Standard Grounded Extractor", "Gemini", "OpenAI"],
+                ["Standard Grounded Extractor", "Sarvam", "Gemini", "OpenAI"],
             )
-            api_key = ""
-            if extractor_choice in ("Gemini", "OpenAI"):
-                api_key = st.text_input(f"{extractor_choice} API Key", type="password")
+            resolved_key = ""
+            if extractor_choice in ("Sarvam", "Gemini", "OpenAI"):
+                resolved_key = _resolve_api_key(extractor_choice, "")
+                if not resolved_key:
+                    manual_key = st.text_input(f"{extractor_choice} API Key", type="password")
+                    resolved_key = _resolve_api_key(extractor_choice, manual_key)
 
             if st.button("Analyze Transcript", type="primary", use_container_width=True):
                 if not raw_transcript.strip():
@@ -642,18 +691,20 @@ def _render_sidebar() -> None:
                 elif extractor_choice == "Standard Grounded Extractor":
                     _reset_with_analysis(extract_deterministic(raw_transcript, account=account_name))
                     st.rerun()
-                elif not api_key.strip():
+                elif not resolved_key:
                     st.error(f"Enter a {extractor_choice} API key or choose Standard Grounded Extractor.")
                 else:
                     try:
                         with st.spinner(f"Extracting verified signals via {extractor_choice}..."):
-                            result = extract_with_llm(raw_transcript, extractor_choice, api_key.strip())
-                            if account_name.strip():
+                            result = extract_with_llm(raw_transcript, extractor_choice, resolved_key)
+                            if account_name.strip() and result.account in ("Custom Account", "Acme Corp"):
                                 result.account = account_name.strip()
+                                result.email_subject = result.email_subject.replace("Custom Account", result.account)
+                                result.email_body = result.email_body.replace("Custom Account", result.account)
                         _reset_with_analysis(result)
                         st.rerun()
                     except Exception as exc:  # noqa: BLE001
-                        safe_msg = str(exc).replace(api_key.strip(), "***") if api_key.strip() else str(exc)
+                        safe_msg = str(exc).replace(resolved_key, "***") if resolved_key else str(exc)
                         st.error(f"Extraction failed ({type(exc).__name__}): {safe_msg}")
 
         st.divider()
@@ -881,8 +932,12 @@ def _render_screen_1_rep_view(analysis: CallAnalysis) -> None:
             with att_col2:
                 with st.popover("👁️ Preview", use_container_width=True):
                     st.markdown(f"**{analysis.attachment}**")
-                    st.caption("Verified compliance packet auto-attached from Security Vault.")
-                    st.write("• Type II attestation (SOC 2 / Security controls)\n• Encryption at rest & in transit\n• Approved for external prospect sharing")
+                    if "soc 2" in analysis.attachment.lower() or "hipaa" in analysis.attachment.lower():
+                        st.caption("Verified compliance packet auto-attached from Security Vault.")
+                        st.write("• Type II / security attestation\n• Encryption at rest & in transit\n• Approved for external prospect sharing")
+                    else:
+                        st.caption("Deal commercial packet generated from verified call terms.")
+                        st.write(f"• Account: {analysis.account}\n• Commercials: {analysis.signals[1].active_value}\n• Next step: {analysis.next_steps}")
 
             rev = st.session_state.analysis_rev
             subject = st.text_input(
@@ -950,7 +1005,7 @@ def _render_screen_1_rep_view(analysis: CallAnalysis) -> None:
             )
 
             st.markdown('<div class="auron-section-label">STAKEHOLDERS & VERIFIED FIELDS</div>', unsafe_allow_html=True)
-            stakeholder_map = {
+            builtin_stakeholders = {
                 "BrightCart": [
                     ("PR", "#10B981", "Priya", "CFO · Economic buyer (>$30K)", "Unengaged", "pill-red"),
                     ("JK", "#0284C7", "Jake", "Ops Lead · Influencer", "On Call", "pill-emerald"),
@@ -964,7 +1019,20 @@ def _render_screen_1_rep_view(analysis: CallAnalysis) -> None:
                     ("DP", "#0284C7", "Dr. Patel", "Clinical Lead · Champion", "On Call", "pill-emerald"),
                 ],
             }
-            for initials, bg, name, role, badge_txt, badge_cls in stakeholder_map.get(analysis.account, []):
+            stakeholder_rows = builtin_stakeholders.get(analysis.account)
+            if stakeholder_rows is None:
+                stakeholder_rows = [
+                    (
+                        s["initials"],
+                        s["bg"],
+                        s["name"],
+                        s["role"],
+                        s["badge"],
+                        s["pill_cls"],
+                    )
+                    for s in analysis.stakeholders
+                ]
+            for initials, bg, name, role, badge_txt, badge_cls in stakeholder_rows:
                 st.markdown(
                     f"""
                     <div class="stakeholder-row">
