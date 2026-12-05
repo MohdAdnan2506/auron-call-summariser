@@ -783,7 +783,7 @@ def _render_screen_1_rep_view(analysis: CallAnalysis) -> None:
                 """
             )
 
-            if st.session_state.editing_key == sig.key:
+            if st.session_state.editing_key == sig.key and sig.status == "pending" and not st.session_state.crm_synced:
                 rev = st.session_state.analysis_rev
                 new_val = st.text_input(
                     "Edit signal value",
@@ -817,7 +817,13 @@ def _render_screen_1_rep_view(analysis: CallAnalysis) -> None:
                         _record_audit(f"{analysis.rep_name} verified '{sig.title}' ({sig.active_value})")
                         st.rerun()
                 with b2:
-                    if st.button("Edit (✎)", key=f"edit_{sig.key}", use_container_width=True):
+                    is_finalised = sig.status != "pending" or st.session_state.crm_synced
+                    if st.button(
+                        "Edit (✎)",
+                        key=f"edit_{sig.key}",
+                        disabled=is_finalised,
+                        use_container_width=True,
+                    ):
                         st.session_state.editing_key = sig.key
                         st.rerun()
 
@@ -864,8 +870,19 @@ def _render_screen_1_rep_view(analysis: CallAnalysis) -> None:
                     st.write("• Type II attestation (SOC 2 / Security controls)\n• Encryption at rest & in transit\n• Approved for external prospect sharing")
 
             rev = st.session_state.analysis_rev
-            subject = st.text_input("Subject", value=analysis.email_subject, key=f"email_subj_input_{rev}")
-            body = st.text_area("Draft Body", value=analysis.email_body, height=175, key=f"email_body_input_{rev}")
+            subject = st.text_input(
+                "Subject",
+                value=analysis.email_subject,
+                key=f"email_subj_input_{rev}",
+                disabled=st.session_state.email_sent,
+            )
+            body = st.text_area(
+                "Draft Body",
+                value=analysis.email_body,
+                height=175,
+                key=f"email_body_input_{rev}",
+                disabled=st.session_state.email_sent,
+            )
 
             st.markdown(
                 f"""

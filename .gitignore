@@ -7,3 +7,5 @@ venv/
 *.env
 .DS_Store
 .streamlit/secrets.toml
+tests/prompt.txt
+prompt.txt
